@@ -17,7 +17,7 @@ Every test case is tracked by a Jira ticket in the
 
 | Requirement | Value                                                          |
 | ----------- | ---------------------------------------------------------------- |
-| Issue type  | `Task` — not a Bug, Story, Epic, or sub-task                    |
+| Issue type  | `Task` or `Sub-task`                                            |
 | Title       | starts with `TEST:`, e.g. `TEST: Ceph RBD persistent fencing state` |
 | Label       | `rhwa-test`                                                     |
 
@@ -69,7 +69,7 @@ reviewers can tell "not applicable" from "not considered".
 
 | # | Section                   | Must contain                                                                   |
 | - | ------------------------- | ------------------------------------------------------------------------------ |
-| 1 | Metadata                  | Jira link (a `Task` titled `TEST: …`, labelled `rhwa-test`), `reportxml.ID`, legacy Polarion link (OPTIONAL — `None` for anything not ported), operator versions, suite, spec file, status |
+| 1 | Metadata                  | Jira link (a `Task` or `Sub-task` titled `TEST: …`, labelled `rhwa-test`), `reportxml.ID`, legacy Polarion link (OPTIONAL — `None` for anything not ported), operator versions, suite, spec file, status |
 | 2 | Summary                   | One or two sentences in plain language                                         |
 | 3 | Scope                     | In scope **and** an explicit out-of-scope list                                 |
 | 4 | Environment               | Topology, platform, storage, namespace, destructive flag, every env var read   |
@@ -79,9 +79,9 @@ reviewers can tell "not applicable" from "not considered".
 | 8 | Failure / known issues    | Open bugs, their effect, and the gate used — or `None`                         |
 | 9 | Cleanup                   | What `DeferCleanup` and `AfterAll` each remove, and the recovery steps         |
 | 10 | Labels                   | The exact `Label(…)` block from the spec                                       |
-| 11 | Running it standalone    | A copy-pasteable `ginkgo` command                                              |
+| 11 | Running it standalone    | A copy-pasteable `ginkgo` command, plus the `tools/watch` command for following the run                        |
 | 12 | Implementation sketch    | The spec skeleton, or a link to the merged spec once implemented               |
-| 13 | Documentation to update  | Suite `README.md` entry, and any guide that changes                            |
+| 13 | Documentation to update  | Suite `README.md` entry, the `tools/watch` catalog when a watch script is added or changed, and any guide that changes |
 
 ## Expectations for the document
 
@@ -99,6 +99,33 @@ reviewers can tell "not applicable" from "not considered".
 - **Destructive is declared.** If the test reboots, fences, cordons, stops a
   kubelet, or injects a network fault, say so in section 4 and label the spec
   `labels.DisruptionDestructive`.
+- **Give the person running it something to watch.** Specs here are routinely run
+  one at a time against a live cluster, and the state that matters lives on the
+  cluster rather than in the Ginkgo log — which reports a step only once it has
+  finished, and by then the evidence has often already healed. This is not just a
+  destructive-test concern: an operator rolling out, a CR moving through its
+  conditions, pods churning during an upgrade are all easier to follow live than
+  to reconstruct afterwards, and a run that is going wrong is obvious minutes
+  before Ginkgo says so. Give the runner a read-only snapshot script under
+  [`tools/watch`](../../tools/watch): reuse an existing one where it fits, add a
+  new one where it does not. Document the exact `watch -n 5 -d …` invocation in
+  section 11, say what each block shows, and name the values that must change and
+  the ones that must not — record the baseline (boot IDs, for a reboot test)
+  before the run, because that is what the assertion actually compares against.
+  Add any new script to the catalog in
+  [`tools/watch/README.md`](../../tools/watch/README.md).
+- **Watch tools run on Fedora Linux and on a MacBook.** People here run specs
+  from both, so a tool that only works on one is a tool half the team cannot
+  use. In practice: no `python3` (macOS ships none without the Xcode command
+  line tools) — `oc -o custom-columns` and `awk` cover most of what a snapshot
+  needs; stay within POSIX `awk`, since macOS has BSD awk and Fedora has gawk;
+  target bash 3.2, the system bash on macOS, so no associative arrays,
+  `mapfile`, or `${var^^}`; and avoid GNU-only flags on `sed`, `date` and
+  `head`. macOS has no `watch` at all, so a tool meant for `watch -n 5 -d`
+  needs a self-refreshing fallback — see `--loop` in
+  [`snr-watch.sh`](../../tools/watch/snr-watch.sh), which also marks what
+  changed since the previous tick. Run it on both before merging; the failure
+  mode is silent, wrong columns rather than an error.
 - **Absolute dates and versions.** Pin operator versions (`SBR v0.3.0`), not
   "latest". Write dates as `2026-10-14`, not "last week".
 
@@ -119,6 +146,14 @@ These are enforced in review and, where noted, by `make lint`.
   disruption, platform, and topology whenever the test is constrained on that
   axis, and keep them consistent with section 4 of the document. Older specs
   predate this rule and do not all satisfy it; new ones must.
+- Every **new** spec must also carry `labels.StabilityCandidate` (`stability:candidate`).
+  rhwa-system-tests **presubmits** include candidates so PRs validate them before
+  merge. Stable periodics and medik8s operator jobs use `!stability:candidate`;
+  candidate dailies select only candidates for soak/promotion. When the test is
+  promoted, the label is removed. Do not add `StabilityCandidate` to specs that
+  require a non-default workflow (`tier:upgrade`, `tier:upgrade-operator`,
+  `tier:upgrade-cluster`, `tier:fresh-install`, `tier:interop`, disconnected-only
+  paths, and similar): those are outside the candidate daily lane.
 - Assertion messages state what *must* hold, naming the resource:
   `"Node %q must reach %s=True after CephFS port injection"`.
 - Gomega assertions live in test files only, never in `internal/` packages.
@@ -151,7 +186,7 @@ the work item is gone or you cannot find it, write `None` and move on.
 ## Review checklist
 
 - [ ] Document and spec in the same PR; all thirteen sections present
-- [ ] Jira ticket is a `Task`, titled `TEST: …`, labelled `rhwa-test`
+- [ ] Jira ticket is a `Task` or `Sub-task`, titled `TEST: …`, labelled `rhwa-test`
 - [ ] Jira and `reportxml.ID` agree with the spec
 - [ ] Out-of-scope list is explicit
 - [ ] Step table matches the `By("…")` strings one to one
@@ -160,9 +195,15 @@ the work item is gone or you cannot find it, write `None` and move on.
 - [ ] Destructive tests declared and labelled
 - [ ] Labels use `tests/internal/labels` constants; operator, tier, and
       component set, plus every other axis the test is constrained on
+- [ ] New specs include `labels.StabilityCandidate` unless they need a
+      non-default workflow (upgrade / interop / disconnected-only / …); never leave
+      a new default-lane spec without it
 - [ ] No `time.Sleep`; timeouts come from `<op>params`/`medik8sparams`
 - [ ] Preconditions clean stale state and wait for removal
 - [ ] Cleanup idempotent and `IsNotFound`-tolerant
 - [ ] Known-bug specs gated behind an env var with a `Skip` message
 - [ ] `tests/<operator>/README.md` catalog entry added
+- [ ] Section 11 documents a `tools/watch` command for following the run, and any
+      new watch script is read-only, portable to Fedora and macOS, and listed in
+      the `tools/watch` catalog
 - [ ] `make fmt && make lint && make test` pass

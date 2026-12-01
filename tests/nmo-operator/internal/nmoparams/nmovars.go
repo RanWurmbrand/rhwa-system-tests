@@ -11,7 +11,8 @@ var (
 	// Labels represents the range of labels that can be used for test cases selection.
 	Labels = []string{medik8sparams.Label, Label}
 
-	operatorNs = medik8sparams.OperatorNs
+	operatorNs  = medik8sparams.OperatorNs
+	leaseDumpNs = LeaseNamespace
 
 	// WorkloadTestImage is the container image used for test workload pods.
 	WorkloadTestImage = medik8sparams.WorkloadImage
@@ -28,24 +29,13 @@ var (
 		"openshift-machine-api":  "openshift-machine-api",
 	}
 
-	// ReporterCRDsToDump tells the reporter what CRs to dump.
+	// ReporterCRDsToDump tells the reporter what CRs to dump. Leases are dumped from
+	// both namespaces that hold them: the operator namespace for leader election and
+	// medik8s-leases for the node leases NMO and NHC contend for.
 	ReporterCRDsToDump = []k8sreporter.CRData{
 		{Cr: &corev1.PodList{}},
 		{Cr: &coordinationv1.LeaseList{}, Namespace: &operatorNs},
+		{Cr: &coordinationv1.LeaseList{}, Namespace: &leaseDumpNs},
 		{Cr: medik8sparams.NewUnstructuredList("nodemaintenance.medik8s.io", "v1beta1", "NodeMaintenanceList")},
-	}
-
-	// RequiredAnnotations defines the required annotations and expected values for NMO CSV.
-	// Verified from the NMO upstream Makefile bundle target.
-	// NMO does not set cnf, cni, or csi annotations (unlike SBR/SNR).
-	RequiredAnnotations = map[string]string{
-		"features.operators.openshift.io/disconnected":     "true",
-		"features.operators.openshift.io/fips-compliant":   "true",
-		"features.operators.openshift.io/proxy-aware":      "false",
-		"features.operators.openshift.io/tls-profiles":     "false",
-		"features.operators.openshift.io/token-auth-aws":   "false",
-		"features.operators.openshift.io/token-auth-azure": "false",
-		"features.operators.openshift.io/token-auth-gcp":   "false",
-		"operatorframework.io/suggested-namespace":         medik8sparams.OperatorNs,
 	}
 )

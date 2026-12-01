@@ -28,21 +28,40 @@ const (
 	// callers must also filter by OperatorDeploymentName.
 	OperatorControllerPodLabelSelector = ControllerPodLabelKey + "=" + OperatorControllerPodLabel
 
+	// ExpectedPriorityClassName is the priorityClassName that NMO controller pods must have.
+	// Matches the Python NMO_PRIORITY_CLASS_NAME and the value set by the upstream operator
+	// bundle (manager manifest and CSV).
+	ExpectedPriorityClassName = "system-cluster-critical"
+
 	// CSVNamePattern is the substring used to match the NMO operator ClusterServiceVersion by name.
 	CSVNamePattern = "node-maintenance-operator"
 
 	// MaintenanceTimeout is the maximum wait for a NodeMaintenance CR to reach Succeeded phase.
 	MaintenanceTimeout = 5 * time.Minute
+	// MaintenanceRunningTimeout is the maximum wait for a NodeMaintenance on a NotReady
+	// node to reach the Running phase. The drain cannot complete while the node is
+	// NotReady, so Running -- not Succeeded -- is the expected phase (Python reference:
+	// 180s).
+	MaintenanceRunningTimeout = 3 * time.Minute
+	// NodeNotReadyTimeout is the maximum wait for a node's Ready condition to become
+	// Unknown after its kubelet is stopped (Python reference default: 300s).
+	NodeNotReadyTimeout = 5 * time.Minute
 	// RebootTimeout is the maximum wait for a node to recover after reboot.
 	RebootTimeout = 10 * time.Minute
 	// UncordonTimeout is the maximum wait for a node to become schedulable after maintenance ends.
 	UncordonTimeout = 2 * time.Minute
-	// CRDeletionTimeout is the maximum wait for a NodeMaintenance CR to be deleted during cleanup.
+	// CRDeletionTimeout is the maximum wait for test-created objects (NodeMaintenance CRs,
+	// drain feedback fixtures) to be deleted during cleanup.
 	CRDeletionTimeout = 2 * time.Minute
 	// ScheduleCheckTimeout is the timeout for verifying pod scheduling behavior on cordoned nodes.
 	ScheduleCheckTimeout = 30 * time.Second
 	// RunOnNodeTimeout is the timeout for running commands on a node via oc debug.
 	RunOnNodeTimeout = 2 * time.Minute
+	// NMOControllerRescheduleTimeout is the maximum wait for the NMO controller pod to
+	// run again, containers ready, on a different node after its node entered maintenance.
+	NMOControllerRescheduleTimeout = 5 * time.Minute
+	// SSHTimeout is the timeout for a single SSH command run against a cluster node.
+	SSHTimeout = 30 * time.Second
 
 	// DrainProgressComplete is the DrainProgress value indicating all pods have been evicted.
 	DrainProgressComplete = 100
@@ -103,6 +122,9 @@ const (
 
 	// QuorumReason is the spec.reason value used by the control-plane etcd-quorum test.
 	QuorumReason = "system-tests control-plane quorum validation (RHWA-1251)"
+	// NotReadyReason is the spec.reason set on the NodeMaintenance CR created for the
+	// NotReady-node maintenance test (OCP-71186).
+	NotReadyReason = "system-tests not-ready node maintenance validation (RHWA-1252)"
 
 	// EtcdNamespace is the namespace holding the etcd quorum PodDisruptionBudget.
 	// The NMO webhook lists the single PDB here to assess control-plane quorum.
@@ -161,12 +183,18 @@ const (
 	// comes from mustgather.ImageEnvVar / mustgather.DefaultImage, shared across suites.
 	MustGatherTimeout = 10 * time.Minute
 
-	// MustGatherNMNamePrefix prefixes the NodeMaintenance CR name created by the must-gather
-	// test; the target node name is appended, matching the Polarion plan's
+	// NMNamePrefix prefixes the NodeMaintenance CR names created by the must-gather and
+	// NotReady-node tests; the target node name is appended, matching the Polarion plan's
 	// `nodemaintenance-worker-0-0` and the Python's `node-maintenance-<node>`.
-	MustGatherNMNamePrefix = "node-maintenance-"
+	NMNamePrefix = "node-maintenance-"
 	// MustGatherReason is the spec.reason recorded on that CR.
 	MustGatherReason = "system-tests must-gather validation (RHWA-1251)"
+
+	// EvictionNMNamePrefix prefixes the NodeMaintenance CR name created by the NMO pod
+	// eviction test (OCP-29600); the target node name is appended.
+	EvictionNMNamePrefix = "pod-eviction-"
+	// EvictionReason is the spec.reason recorded on that CR.
+	EvictionReason = "system-tests NMO pod eviction validation (RHWA-1252)"
 
 	// UnschedulableTaintKey is the taint the node controller applies to a cordoned node.
 	// The must-gather test asserts it alongside DrainTaintKey on the collected node yaml.
@@ -177,4 +205,188 @@ const (
 	ControllerLogEvictedText = "all pods were evicted"
 	// ControllerLogFileName is the file name must-gather uses for a container's current log.
 	ControllerLogFileName = "current.log"
+
+	// FeedbackNMNamePrefix prefixes the NodeMaintenance CR name created by the drain feedback
+	// test; the target node name is appended, matching the Python's node-maintenance-<node>.
+	// Same value as MustGatherNMNamePrefix, which both tests derive from the Python; kept
+	// separate so each test's CR naming stays independent.
+	FeedbackNMNamePrefix = "node-maintenance-"
+
+	// FeedbackReason is the spec.reason recorded on the drain feedback test's CR.
+	FeedbackReason = "system-tests drain feedback validation (RHWA-1252)"
+
+	// FeedbackDeploymentName is the drain feedback test's workload Deployment, pinned to
+	// the node going under maintenance.
+	FeedbackDeploymentName = "nmo-drain-feedback"
+	// FeedbackPdbName is the PodDisruptionBudget that blocks the drain feedback workload's
+	// eviction, holding the drain open.
+	FeedbackPdbName = "nmo-drain-feedback-pdb"
+	// FeedbackPodLabelKey is the label key on the drain feedback workload pod.
+	FeedbackPodLabelKey = "app"
+	// FeedbackPodLabelValue is the label value selecting the drain feedback workload pod.
+	FeedbackPodLabelValue = "nmo-drain-feedback"
+	// FeedbackPodLabelSelector is the label selector string for the drain feedback workload.
+	FeedbackPodLabelSelector = FeedbackPodLabelKey + "=" + FeedbackPodLabelValue
+
+	// SNRConflictReason is the spec.reason set on the NodeMaintenance CR created by the
+	// NMO+SNR conflict test (OCP-69928).
+	SNRConflictReason = "system-tests SNR conflict validation (RHWA-1252)"
+
+	// SNRCRDName is the full CRD name for SelfNodeRemediationConfig. The conflict test
+	// uses it to detect that SNR is installed: the spec requires both NMO and SNR, so it
+	// skips on clusters where the CRD is absent rather than failing. Mirrors
+	// snrparams.SNRCRDName (suites do not import each other's params packages).
+	SNRCRDName = "selfnoderemediationconfigs.self-node-remediation.medik8s.io"
+
+	// SNRAgentDaemonSetName is the name of the SNR agent DaemonSet the conflict test
+	// expects to be deployed once SNR is installed.
+	SNRAgentDaemonSetName = "self-node-remediation-ds"
+	// SNRAgentPodLabelSelector selects SNR agent DaemonSet pods by label, never by name
+	// prefix. It matches the labels on the self-node-remediation-ds pod template and
+	// mirrors snrparams.DaemonSetPodLabelSelector.
+	SNRAgentPodLabelSelector = "app.kubernetes.io/name=self-node-remediation,app.kubernetes.io/component=agent"
+
+	// ExcludeRemediationLabel is applied by NMO to a node while it is under maintenance.
+	// SNR's agent DaemonSet excludes labelled nodes through a required node affinity, so
+	// the agent pod leaves the node and SNR will not remediate it.
+	ExcludeRemediationLabel = "remediation.medik8s.io/exclude-from-remediation"
+
+	// SNRAgentPodEvictionTimeout is the maximum wait for the SNR agent pod to disappear
+	// from a node that entered NMO maintenance (the Python suite allowed 60s per pod).
+	SNRAgentPodEvictionTimeout = 2 * time.Minute
+	// SNRAgentPodAbsenceWindow is how long the SNR agent pod must stay off a node that
+	// is under maintenance.
+	SNRAgentPodAbsenceWindow = 1 * time.Minute
+	// SNRAgentPodTimeout is the maximum wait for a ready SNR agent pod to appear on a
+	// node: before maintenance starts (baseline) and after maintenance ends (return).
+	SNRAgentPodTimeout = 5 * time.Minute
+
+	// NHCLeaseInteropReason is the spec.reason set on the NodeMaintenance CR created by
+	// the NMO+NHC lease interop test (OCP-65651).
+	NHCLeaseInteropReason = "system-tests NHC lease interop validation (RHWA-1255)"
+
+	// NHCGroup is the API group of NodeHealthCheck CRs, for unstructured access from
+	// this suite: the NMO suite has no typed NHC API and the NHC suite's helpers are
+	// package-private there. Mirrors nhcparams (tests/nhc-operator/internal/
+	// nhcparams/const.go); suites do not import each other's params packages.
+	NHCGroup = "remediation.medik8s.io"
+	// NHCVersion is the API version of NodeHealthCheck CRs. Mirrors nhcparams.
+	NHCVersion = "v1alpha1"
+	// NHCKind is the Kind of NodeHealthCheck CRs. Mirrors nhcparams.
+	NHCKind = "NodeHealthCheck"
+
+	// NHCCRDName is the full CRD name for NodeHealthCheck. The lease interop tests use
+	// it to detect that NHC is installed: they require both NMO and NHC, so they
+	// skip on clusters where the CRD is absent rather than failing.
+	NHCCRDName = "nodehealthchecks.remediation.medik8s.io"
+
+	// NHCOperatorDeploymentName is the NHC controller-manager deployment the lease
+	// interop tests verify is Ready once NHC is installed.
+	NHCOperatorDeploymentName = "node-healthcheck-controller-manager"
+
+	// NHCControllerServiceAccount is the NHC controller's ServiceAccount, the subject
+	// of the TestRemediation fixture's ClusterRoleBinding. Mirrors nhcparams.
+	NHCControllerServiceAccount = "node-healthcheck-controller-manager"
+
+	// NHCLeaseCRName is the NodeHealthCheck CR name created by the lease interop tests,
+	// matching the Python reference's nhc-node-lease-test.
+	NHCLeaseCRName = "nhc-node-lease-test"
+
+	// NHCLeaseMinWorkers is the minimum number of eligible worker nodes the lease
+	// interop tests require: one is maintained and disrupted while at least one other
+	// stays healthy, so minHealthy 30% still lets NHC remediate. With a single worker
+	// NHC would refuse to remediate for lack of healthy nodes and the remediation half
+	// of the specs could never pass.
+	NHCLeaseMinWorkers = 2
+
+	// NHCPhaseEnabled is the NodeHealthCheck status.phase value meaning no ongoing remediation.
+	NHCPhaseEnabled = "Enabled"
+	// NHCPhaseRemediating is the NodeHealthCheck status.phase value meaning remediation is in progress.
+	NHCPhaseRemediating = "Remediating"
+
+	// NHCLeaseHolderPrefix builds the lease holder identity NHC sets on a node lease:
+	// NodeHealthCheck-<CR name>. The Python reference matches it by substring; the
+	// exact identity format is confirmed on the first live run.
+	NHCLeaseHolderPrefix = "NodeHealthCheck-"
+
+	// NHCMinHealthy is the minHealthy of the lease interop NHC CR. A percentage
+	// string, as in the Python reference's yaml: an integer would mean an absolute
+	// node count and would block remediation on clusters with few workers.
+	NHCMinHealthy = "30%"
+
+	// NHCUnhealthyDuration is the unhealthyConditions duration of the lease interop
+	// NHC CR, for both Ready=False and Ready=Unknown (Python reference: 30s).
+	NHCUnhealthyDuration = "30s"
+
+	// NHCEnabledTimeout is the maximum wait for the lease interop NHC to reach the
+	// Enabled phase (Python reference: 60s).
+	NHCEnabledTimeout = 1 * time.Minute
+
+	// NHCLeaseRemediationWindow is how long NHC must stay Enabled while NMO holds the
+	// node lease, and the maximum wait for remediation to start once the lease is
+	// released or the disruption begins. The Python reference waited 60s plus a 3s
+	// API request timeout; the window must exceed NHCUnhealthyDuration so an unblocked
+	// NHC would have started remediating inside it.
+	NHCLeaseRemediationWindow = 63 * time.Second
+
+	// TestRemediationGroup is the API group of the dummy TestRemediation remediator
+	// the lease interop NHC points at. Mirrors nhcparams (tests/nhc-operator/
+	// internal/nhcparams/const.go), which is internal to the NHC suite and cannot be
+	// imported here; keep the values in sync.
+	TestRemediationGroup = "test.medik8s.io"
+	// TestRemediationVersion is the API version of the TestRemediation CRDs. Mirrors nhcparams.
+	TestRemediationVersion = "v1alpha1"
+	// TestRemediationTemplateCRDName is the CRD name for TestRemediationTemplate. Mirrors nhcparams.
+	TestRemediationTemplateCRDName = "testremediationtemplates.test.medik8s.io"
+	// TestRemediationCRDName is the CRD name for TestRemediation. Mirrors nhcparams.
+	TestRemediationCRDName = "testremediations.test.medik8s.io"
+	// TestRemediationTemplateName is the name of the TestRemediationTemplate CR. Mirrors nhcparams.
+	TestRemediationTemplateName = "test-remediation-template"
+	// TestRemediationClusterRoleName is the ClusterRole granting the NHC controller
+	// access to TestRemediation CRs. Mirrors nhcparams.
+	TestRemediationClusterRoleName = "test-remediation-cluster-role"
+	// TestRemediationClusterRoleBindingName is the ClusterRoleBinding for the above
+	// role. Mirrors nhcparams.
+	TestRemediationClusterRoleBindingName = "test-remediation-binding"
+
+	// TestRemediationRetryLimit is the template strategy's retry count. The strategy
+	// is a no-op Wait, so the specs end remediation by restarting kubelet rather than
+	// by any real remediator action.
+	TestRemediationRetryLimit = int64(1)
+	// TestRemediationStrategyTimeout is the template strategy's timeout. Mirrors nhcparams.
+	TestRemediationStrategyTimeout = "5m0s"
+	// TestRemediationStrategyType is the template strategy's type: Wait. Mirrors nhcparams.
+	TestRemediationStrategyType = "Wait"
+
+	// TestRemediationCRDEstablishedTimeout is the maximum wait for the TestRemediation
+	// CRDs to report Established after creation.
+	TestRemediationCRDEstablishedTimeout = 2 * time.Minute
+
+	// TestRemediationFixtureDeletionTimeout is the budget for deleting the
+	// TestRemediation fixture at teardown. CRD deletion waits on finalizer-driven CR
+	// garbage collection, which can outlast the generic CRDeletionTimeout. Mirrors
+	// nhcparams.RemediationCRDeletionTimeout.
+	TestRemediationFixtureDeletionTimeout = 5 * time.Minute
+
+	// NHCLeaseBlockedReason is the spec.reason set on the NodeMaintenance CR created by
+	// the lease interop test whose maintenance is blocked by the NHC-held lease
+	// (OCP-65652).
+	NHCLeaseBlockedReason = "system-tests NMO maintenance blocked by NHC lease (RHWA-1255)"
+
+	// NHCLeaseBlockedErrorPrefix is the prefix of the status.lastError NMO writes on a
+	// NodeMaintenance that cannot take the node lease because a different owner holds
+	// it; the full message names the holder (Python reference: "can't update or
+	// invalidate the lease because it is held by different owner: <holder>"). The
+	// exact wording is confirmed on the first live run.
+	NHCLeaseBlockedErrorPrefix = "can't update or invalidate the lease because it is held by different owner: "
+
+	// NHCLeaseBlockedWindow is how long the NodeMaintenance must stay blocked while NHC
+	// holds the node lease. The Python reference waited 180s for the maintenance to
+	// succeed and treated the timeout as the pass; this window asserts the blocked
+	// state positively instead (Running phase + lastError + lease holder).
+	NHCLeaseBlockedWindow = 180 * time.Second
+
+	// NHCLeaseLastErrorTimeout is the maximum wait for the blocked NodeMaintenance to
+	// report the lease-holder error in status.lastError (Python reference: 60s).
+	NHCLeaseLastErrorTimeout = 1 * time.Minute
 )

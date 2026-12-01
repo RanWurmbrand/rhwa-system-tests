@@ -215,15 +215,7 @@ var _ = Describe(
 			By("AfterAll: deleting StorageBasedRemediationConfig")
 
 			if testSBRC != nil {
-				Eventually(func() error {
-					deleteErr := APIClient.Delete(context.TODO(), testSBRC)
-					if deleteErr == nil || k8serrors.IsNotFound(deleteErr) {
-						return nil
-					}
-
-					return deleteErr
-				}, medik8sparams.DefaultTimeout, sbrparams.DefaultPollInterval).Should(Succeed(),
-					"Failed to delete StorageBasedRemediationConfig %s", sbrparams.SBRCStorageLossWriteName)
+				deleteSBRCAndWait(testSBRC, sbrparams.SBRCStorageLossWriteName)
 			}
 
 			By("AfterAll: removing NodeHealthCheck CR if created by this test")
@@ -244,6 +236,9 @@ var _ = Describe(
 
 			if targetNodeName != "" {
 				cleanupSBRCR(context.Background(), targetNodeName)
+
+				By("AfterAll: removing the injector image from the rebooted target node")
+				purgeInjectorImageAfterReboot(context.Background(), targetNodeName)
 			}
 		})
 
@@ -388,12 +383,7 @@ var _ = Describe(
 				// long before the node is Ready again, so FencingSucceeded must be observed now.
 
 				sbrObserver := &sbrCRObserver{nodeName: targetNodeName}
-				Eventually(sbrObserver.crFenced, sbrparams.NHCSBRCRCreationTimeout,
-					sbrparams.DefaultPollInterval).Should(Succeed(),
-					"NHC must create StorageBasedRemediation CR for node %q and it must reach FencingSucceeded=True",
-					targetNodeName)
-				GinkgoWriter.Printf("StorageBasedRemediation/%s (uid %s) created by NHC and FencingSucceeded=True\n",
-					targetNodeName, sbrObserver.uid)
+				waitForSBRCRFenced(sbrObserver)
 
 				By(fmt.Sprintf("Waiting for node %q to reboot (NotReady or boot ID change) "+
 					"after self-fencing via fence-message-read path", targetNodeName))

@@ -28,7 +28,8 @@ GO_PACKAGES=$(shell go list ./... | grep -v vendor)
         new-testcase \
         check-testcase \
         check-testcase-jira \
-        vet
+        vet \
+        run-dast
 vet:
 	go vet ${GO_PACKAGES}
 
@@ -43,8 +44,8 @@ TESTCASE ?=
 check-testcase:
 	scripts/check-testcase.sh $(TESTCASE)
 
-# Checks each test case's Jira ticket is a Task titled "TEST: ..." and labelled
-# rhwa-test. Needs network; pass a ticket or document to check only that one.
+# Checks each test case's Jira ticket is a Task or Sub-task titled "TEST: ..."
+# and labelled rhwa-test. Needs network. Pass a ticket or document to check it.
 # e.g. make check-testcase-jira TESTCASE=RHWA-1834
 check-testcase-jira:
 	scripts/check-testcase-jira.sh $(TESTCASE)
@@ -68,14 +69,13 @@ deps-update:
 	go mod tidy && \
 	go mod vendor
 
-# ECO_GOINFRA_BRANCH: optional branch to sync from (e.g. release-4.20). Empty = default branch.
+# ECO_GOINFRA_BRANCH: optional ref on the medik8s fork (e.g. main). Empty = main.
+# Import path stays github.com/rh-ecosystem-edge/eco-goinfra; content comes from the fork via replace.
 ECO_GOINFRA_BRANCH ?=
+ECO_GOINFRA_MODULE ?= github.com/rh-ecosystem-edge/eco-goinfra
+ECO_GOINFRA_FORK ?= github.com/medik8s/eco-goinfra
 sync-eco-goinfra:
-ifneq ($(ECO_GOINFRA_BRANCH),)
-	go get github.com/rh-ecosystem-edge/eco-goinfra@$(ECO_GOINFRA_BRANCH)
-else
-	go get github.com/rh-ecosystem-edge/eco-goinfra
-endif
+	go mod edit -replace $(ECO_GOINFRA_MODULE)=$(ECO_GOINFRA_FORK)@$(if $(ECO_GOINFRA_BRANCH),$(ECO_GOINFRA_BRANCH),main)
 	go mod tidy
 	go mod vendor
 
@@ -99,6 +99,32 @@ define go-install-tool
 }
 endef
 
+## DAST scanning
+TRIVY_IMAGE    ?= docker.io/aquasec/trivy:0.76.1
+DAST_NAMESPACE ?= openshift-workload-availability
+
+run-dast: ## Run DAST scan against all RHWA pods in DAST_NAMESPACE
+	@if [ -z "$$KUBECONFIG" ]; then echo "Error: KUBECONFIG must be set"; exit 1; fi
+	@command -v kubectl >/dev/null 2>&1 || { echo "Error: kubectl is required"; exit 1; }
+	@pods=$$(kubectl --kubeconfig="$$KUBECONFIG" get pods -n $(DAST_NAMESPACE) -o name 2>/dev/null) || \
+	    { echo "Error: cannot list pods in $(DAST_NAMESPACE) — check kubeconfig RBAC"; exit 1; }; \
+	[ -n "$$pods" ] || { echo "Error: no pods in $(DAST_NAMESPACE) — nothing to scan"; exit 1; }
+	@flat=$$(mktemp) && \
+	kubectl --kubeconfig="$$KUBECONFIG" config view --flatten --raw > "$$flat" && \
+	podman run --rm \
+	  -e KUBECONFIG=/kubeconfig \
+	  -v "$$flat":/kubeconfig:Z \
+	  $(TRIVY_IMAGE) k8s \
+	  --include-namespaces $(DAST_NAMESPACE) \
+	  --include-kinds Pod \
+	  --disable-node-collector \
+	  --severity=HIGH,CRITICAL \
+	  --scanners=misconfig \
+	  --report all \
+	  --format json \
+	  --exit-code 1 ; \
+	rc=$$? ; rm -f "$$flat" ; exit $$rc
+
 build-docker-image:
 	@echo "Building docker image"
 	podman build -t "${BASE_IMG}:${BASE_TAG}" -f Dockerfile
@@ -109,6 +135,12 @@ install: deps-update ginkgo
 run-tests: ginkgo
 	@echo "Executing test-runner script"
 	GINKGO=$(GINKGO) scripts/test-runner.sh
+
+.PHONY: setup-local-bastion
+export SSH_KEY
+setup-local-bastion: override SSH_KEY := $(value SSH_KEY)
+setup-local-bastion: ## Configure SSH access through the currently logged-in OpenShift cluster.
+	@bash scripts/setup-local-bastion.sh "$${SSH_KEY:-}"
 
 run-internal-pkg-unit-tests:
 	@echo "Executing internal package unit tests"
@@ -127,7 +159,7 @@ run-nhc-upgrade-unit-tests:
 
 .PHONY: run-sbr-upgrade-unit-tests
 run-sbr-upgrade-unit-tests:
-	UNIT_TEST=true WORKLOAD_IMAGE=unused go test ./tests/sbr-operator/internal/...
+	UNIT_TEST=true WORKLOAD_IMAGE=unused go test ./tests/sbr-operator/internal/... ./tests/sbr-operator/tests
 
 .PHONY: run-snr-upgrade-unit-tests
 run-snr-upgrade-unit-tests:

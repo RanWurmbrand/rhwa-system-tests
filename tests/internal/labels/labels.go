@@ -32,6 +32,11 @@ const (
 	TierFreshInstall = "tier:fresh-install"
 	// TierResiliency marks resiliency tests.
 	TierResiliency = "tier:resiliency"
+	// TierPreview marks preview tests.
+	TierPreview = "tier:preview"
+
+	// FeatureBlockPerNode marks BlockPerNode tests.
+	FeatureBlockPerNode = "feature:block-per-node"
 
 	// FrequencyPresubmit marks tests that run in presubmit jobs.
 	FrequencyPresubmit = "frequency:presubmit"
@@ -41,6 +46,11 @@ const (
 	FrequencyWeekly = "frequency:weekly"
 	// FrequencyRelease marks tests that run for releases.
 	FrequencyRelease = "frequency:release"
+
+	// StabilityCandidate marks new or not-yet-stable tests. Specs with this label
+	// run only in candidate CI jobs until the label is removed after promotion.
+	// Absence of this label means the test is treated as stable.
+	StabilityCandidate = "stability:candidate"
 
 	// DisruptionDestructive marks tests that reboot or drain nodes.
 	DisruptionDestructive = "disruption:destructive"
@@ -59,6 +69,8 @@ const (
 	ComponentRemediation = "component:remediation"
 	// ComponentMetrics marks tests for the metrics component.
 	ComponentMetrics = "component:metrics"
+	// ComponentNetworkPolicy marks tests for the NetworkPolicy component.
+	ComponentNetworkPolicy = "component:network-policy"
 	// ComponentPostDeploy marks post-deploy validation tests that do not require
 	// functional remediation infrastructure (safe for disconnected environments).
 	ComponentPostDeploy = "component:post-deploy"

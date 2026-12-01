@@ -10,6 +10,7 @@ See [docs/TESTCASES/AGENTS.md](docs/TESTCASES/AGENTS.md) for the requirements an
 
 ## Project Conventions for Agents
 
+- **Assert system behavior.** Test assertions must check externally observable system behavior. Use custom resource conditions, status fields, Kubernetes events, node state, reboot results, or workload operation. Do not use log messages or log parsing to determine whether a test passes or fails. Use a log assertion only when no other check can establish the required behavior. Document why no alternative exists in the test case document.
 - **Keep the repository root clean.** Do not add new files to the root unless strictly required by a tool or standard (e.g. `go.mod`, `Makefile`, `LICENSE`). Documentation, guidelines, and agent-specific files belong in subdirectories.
 - **No agent-proprietary directories or files.** Do not create tool-specific directories (e.g. `.claude/`, `.cursor/`) or files unless the tool itself requires it and there is no neutral alternative. Use `.agents/` for cross-agent content.
 - **Prefer `AGENTS.md` over `CLAUDE.md`.** All project guidance goes in `AGENTS.md`. `CLAUDE.md` exists only as a redirect stub; do not add content to it.
@@ -93,7 +94,7 @@ make vet                         # go vet all non-vendor packages
 make deps-update                 # go mod tidy && go mod vendor
 make install                     # deps-update + install ginkgo v2
 make run-tests                   # execute test-runner.sh (requires ECO_TEST_FEATURES)
-make sync-eco-goinfra            # bump eco-goinfra dep (ECO_GOINFRA_BRANCH=release-4.20 optional)
+make sync-eco-goinfra            # bump eco-goinfra from medik8s fork (ECO_GOINFRA_BRANCH=main optional)
 make build-docker-image          # build podman image system-tests:latest
 ```
 
@@ -174,10 +175,18 @@ All `It`/`DescribeTable` specs should be labelled using constants from `tests/in
 | Operator   | `operator:far`, `operator:nhc`, `operator:snr`, `operator:mdr`, `operator:nmo`, `operator:sbr`, `operator:cur`     |
 | Tier       | `tier:smoke`, `tier:acceptance`, `tier:resiliency`, `tier:upgrade`, `tier:interop`                                 |
 | Frequency  | `frequency:presubmit`, `frequency:nightly`, `frequency:weekly`, `frequency:release`                                |
+| Stability  | `stability:candidate` (presence = not yet stable) |
 | Disruption | `disruption:destructive`, `disruption:nondestructive`                                                              |
 | Component  | `component:controller`, `component:remediation`, `component:webhook`, `component:metrics`, `component:post-deploy` |
 | Platform   | `platform:aws`, `platform:baremetal`, `platform:any`                                                               |
 | Topology   | `topology:control-plane`, `topology:minimal-worker`, `topology:zero-worker`                                        |
+
+Every **new** `It`/`DescribeTable` must include `labels.StabilityCandidate`. Do **not** put `stability:candidate` on specs that need a non-default workflow (`tier:upgrade`, `tier:upgrade-operator`, `tier:upgrade-cluster`, `tier:fresh-install`, `tier:interop`, disconnected-only paths, etc.) — those stabilize outside the candidate daily lane.
+
+CI routing for `stability:candidate`:
+- **rhwa-system-tests presubmits** include candidates so a PR can validate new specs before merge (no extra candidate-only PR job).
+- **Stable periodics** (upstream/konflux/disconnected weeklies and non-candidate dailies) and **medik8s operator** jobs exclude them with `!stability:candidate`.
+- **Candidate dailies** select only `stability:candidate` for soak / promotion.
 
 ### Key Conventions
 
@@ -187,7 +196,7 @@ All `It`/`DescribeTable` specs should be labelled using constants from `tests/in
 - Use `Eventually`/`Consistently` with explicit timeout + poll interval from `<op>params`/`medik8sparams` — never `time.Sleep`.
 - Gomega assertions belong only in test files, never in `internal/` packages.
 - Always run `go mod vendor` after any dependency change.
-- To update eco-goinfra: use the GitHub Actions "eco-goinfra-bump" workflow, or run `make sync-eco-goinfra ECO_GOINFRA_BRANCH=release-4.20`.
+- To update eco-goinfra: use the GitHub Actions "eco-goinfra-bump" workflow, or run `make sync-eco-goinfra` (pulls `github.com/medik8s/eco-goinfra` via a `replace`; import path stays `github.com/rh-ecosystem-edge/eco-goinfra`).
 - CI gates: lint, `ECO_DRY_RUN=true` dry-run, unit tests. ≥2 reviewer approvals required to merge.
 
 ### Migrating Tests from Python (ocp-edge-auto)
